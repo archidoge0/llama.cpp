@@ -10221,21 +10221,34 @@ struct test_leaky_relu : public test_case {
     const ggml_type type;
     const std::array<int64_t, 4> ne_a;
     const float negative_slope;
+    const bool inplace;
+    const int v; // view (1 : non-contiguous a)
 
     std::string vars() override {
-        return VARS_TO_STR3(type, ne_a, negative_slope);
+        return VARS_TO_STR5(type, ne_a, negative_slope, inplace, v);
     }
 
     test_leaky_relu(ggml_type type = GGML_TYPE_F32,
             std::array<int64_t, 4> ne_a = {10, 5, 4, 3},
-            float negative_slope = 0.1f)
-        : type(type), ne_a(ne_a), negative_slope(negative_slope)  {}
+            float negative_slope = 0.1f,
+            bool inplace = true,
+            int v = 0)
+        : type(type), ne_a(ne_a), negative_slope(negative_slope), inplace(inplace), v(v) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne_a.data());
+        auto ne = ne_a;
+        if (v & 1) {
+            ne[0] *= 3;
+        }
+        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
         ggml_set_name(a, "a");
 
-        ggml_tensor * out = ggml_leaky_relu(ctx, a, negative_slope, true);
+        if (v & 1) {
+            a = ggml_view_4d(ctx, a, ne_a[0], ne_a[1], ne_a[2], ne_a[3], a->nb[1], a->nb[2], a->nb[3], 0);
+            ggml_set_name(a, "view_of_a");
+        }
+
+        ggml_tensor * out = ggml_leaky_relu(ctx, a, negative_slope, inplace);
         ggml_set_name(out, "out");
 
         return out;
@@ -10882,17 +10895,27 @@ struct test_cumsum : public test_case {
 struct test_xielu : public test_case {
     const ggml_type              type;
     const std::array<int64_t, 4> ne;
+    const int                    v; // view (1 : non-contiguous a)
 
-    std::string vars() override { return VARS_TO_STR2(type, ne); }
+    std::string vars() override { return VARS_TO_STR3(type, ne, v); }
 
     test_xielu(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = { 10, 5, 4, 3 })
-        : type(type), ne(ne) {}
+            std::array<int64_t, 4> ne = { 10, 5, 4, 3 },
+            int v = 0)
+        : type(type), ne(ne), v(v) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_param(a);
+        auto ne_a = ne;
+        if (v & 1) {
+            ne_a[0] *= 3;
+        }
+        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne_a[0], ne_a[1], ne_a[2], ne_a[3]);
         ggml_set_name(a, "a");
+
+        if (v & 1) {
+            a = ggml_view_4d(ctx, a, ne[0], ne[1], ne[2], ne[3], a->nb[1], a->nb[2], a->nb[3], 0);
+            ggml_set_name(a, "view_of_a");
+        }
 
         float alpha_n = 4.0f;
         float alpha_p = 20.0f;
@@ -14732,7 +14755,13 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 2, 10000));
     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 7, 1000));
     test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 256, 10000));
-    test_cases.emplace_back(new test_leaky_relu());
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16}) {
+        for (bool inplace : {false, true}) {
+            for (int v : {0, 1}) {
+                test_cases.emplace_back(new test_leaky_relu(type, {10, 5, 4, 3}, 0.1f, inplace, v));
+            }
+        }
+    }
 
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 10, 5, 4, 3 }));
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 127, 5, 4, 3 }));
@@ -14750,9 +14779,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 312*1205, 1, 1, 1 }));
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 20481, 4, 1, 1 }));
 
-    test_cases.emplace_back(new test_xielu());
-    test_cases.emplace_back(new test_xielu(GGML_TYPE_F16));
-    test_cases.emplace_back(new test_xielu(GGML_TYPE_BF16));
+    for (int v : {0, 1}) {
+        test_cases.emplace_back(new test_xielu(GGML_TYPE_F32, { 10, 5, 4, 3 }, v));
+        test_cases.emplace_back(new test_xielu(GGML_TYPE_F16, { 10, 5, 4, 3 }, v));
+        test_cases.emplace_back(new test_xielu(GGML_TYPE_BF16, { 10, 5, 4, 3 }, v));
+    }
     test_cases.emplace_back(new test_xielu(GGML_TYPE_F32, { 512, 16, 1, 1 }));
     test_cases.emplace_back(new test_xielu(GGML_TYPE_F16, { 512, 16, 1, 1 }));
     test_cases.emplace_back(new test_xielu(GGML_TYPE_BF16, { 512, 16, 1, 1 }));
